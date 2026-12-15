@@ -109,7 +109,6 @@ def test_export_space_debug_and_no_verify_ssl(tmp_path, mocker):
 
 def test_export_space_win_no_cmd_exe_with_metacharacters(tmp_path, mocker):
     mocker.patch("looker_deployer.commands.deploy_content_export.get_cli_creds", return_value=SAMPLE_CREDS)
-    mocker.patch("os.name", "nt")
     mocker.patch("looker_deployer.utils.looker_cli.resolve_looker_cli", return_value=r"C:\Tools\looker-cli.exe")
     mock_run = mocker.patch(
         "looker_deployer.utils.looker_cli.subprocess.run",

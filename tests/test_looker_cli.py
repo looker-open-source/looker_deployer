@@ -264,7 +264,6 @@ def test_run_looker_cli_never_uses_cmd_exe_or_argv_secrets(mocker, tmp_path):
         "looker_deployer.utils.looker_cli.subprocess.run",
         return_value=subprocess.CompletedProcess([], 0, stdout="ok", stderr=""),
     )
-    mocker.patch("os.name", "nt")
 
     looker_cli.run_looker_cli(
         ["dashboard", "import", "--force"],

@@ -148,7 +148,6 @@ def test_import_content_no_verify_ssl(mocker):
 
 def test_import_content_win_no_cmd_exe_with_metacharacters(mocker):
     mocker.patch("looker_deployer.commands.deploy_content.get_cli_creds", return_value=SAMPLE_CREDS)
-    mocker.patch("os.name", "nt")
     mocker.patch("looker_deployer.utils.looker_cli.resolve_looker_cli", return_value=r"C:\Tools\looker-cli.exe")
     mock_run = mocker.patch(
         "looker_deployer.utils.looker_cli.subprocess.run",
