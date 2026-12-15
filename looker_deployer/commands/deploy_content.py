@@ -1,10 +1,10 @@
-# Copyright 2021 Google LLC
+# Copyright 2021-2026 Google LLC
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
-#      http://www.apache.org/licenses/LICENSE-2.0
+#      https://www.apache.org/licenses/LICENSE-2.0
 #
 # Unless required by applicable law or agreed to in writing, software
 # distributed under the License is distributed on an "AS IS" BASIS,
@@ -12,32 +12,44 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
+import logging
+import ntpath
 import os
 import re
-import subprocess
-import logging
-import tempfile
 import shutil
+import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from itertools import repeat
-from looker_deployer.utils import deploy_logging
-from looker_deployer.utils import parse_ini
-from looker_deployer.utils.get_client import get_client
+from pathlib import Path
+from typing import List
+
 from looker_sdk import models40 as models
 
+from looker_deployer.utils import deploy_logging
+from looker_deployer.utils.get_client import get_client
+from looker_deployer.utils.looker_cli import (
+    get_cli_creds,
+    looker_cli_sanitize_filename,
+    run_looker_cli,
+    safe_join_under,
+    sanitize_local_segment,
+)
 
 logger = deploy_logging.get_logger(__name__)
 
+STAGING_DIR_PREFIX = ".ldeploy-export-"
+
 
 def get_space_ids_from_name(space_name, parent_id, sdk):
-    if (space_name == "Shared" and parent_id == "0"):
+    if space_name == "Shared" and parent_id == "0":
         return ["1"]
-    elif (space_name == "Embed Groups" and parent_id == "0"):
+    elif space_name == "Embed Groups" and parent_id == "0":
         return sdk.search_folders(name=space_name, parent_id=None)[0].id
-    elif (space_name == "Users" and parent_id == "0"):
+    elif space_name == "Users" and parent_id == "0":
         return sdk.search_folders(name=space_name, parent_id=None)[0].id
-    elif (space_name == "Embed Users" and parent_id == "0"):
+    elif space_name == "Embed Users" and parent_id == "0":
         return sdk.search_folders(name=space_name, parent_id=None)[0].id
     logger.debug("space info", extra={"space_name": space_name, "parent_id": parent_id})
     space_list = sdk.search_folders(name=space_name, parent_id=parent_id)
@@ -47,7 +59,6 @@ def get_space_ids_from_name(space_name, parent_id, sdk):
 
 
 def create_or_return_space(space_name, parent_id, sdk):
-
     try:
         target_id = get_space_ids_from_name(space_name, parent_id, sdk)
         if len(target_id) == 0 and "/" in space_name:
@@ -60,8 +71,11 @@ def create_or_return_space(space_name, parent_id, sdk):
         if len(target_id) > 1:
             logger.error("More than one Space found with that parent/name", extra={"space_ids": target_id})
             raise e
-        elif (parent_id == '2' and len(target_id) == 0):
-            logger.warning("Cannot create folder in Users.  Add the User first, then import their content", extra={"folder": space_name, "target_id": len(target_id)})
+        elif parent_id == "2" and len(target_id) == 0:
+            logger.warning(
+                "Cannot create folder in Users.  Add the User first, then import their content",
+                extra={"folder": space_name, "target_id": len(target_id)},
+            )
             raise e
         else:
             logger.warning("No folders found. Creating folder now")
@@ -73,20 +87,9 @@ def create_or_return_space(space_name, parent_id, sdk):
     return target_id[0]
 
 
-def get_gzr_creds(ini, env):
-    ini = parse_ini.read_ini(ini)
-    env_record = ini[env]
-    host, port = env_record["base_url"].replace("https://", "").split(":")
-    client_id = env_record["client_id"]
-    client_secret = env_record["client_secret"]
-    verify_ssl = env_record["verify_ssl"]
-
-    return (host, port, client_id, client_secret, verify_ssl)
-
-
 def import_content(content_type, content_json, space_id, env, ini, debug=False):
     assert content_type in ["dashboard", "look"], "Unsupported Content Type"
-    host, port, client_id, client_secret, verify_ssl = get_gzr_creds(ini, env)
+    creds = get_cli_creds(ini, env)
 
     logger.info(
         "Deploying content",
@@ -94,51 +97,28 @@ def import_content(content_type, content_json, space_id, env, ini, debug=False):
             "content_type": content_type,
             "source_file": content_json,
             "folder_id": space_id,
-            "host": host,
-            "port": port,
-            "verify_ssl": verify_ssl,
-            "active_thread": threading.get_ident()
-        }
+            "host": creds.host,
+            "port": creds.port,
+            "verify_ssl": creds.verify_ssl,
+            "active_thread": threading.get_ident(),
+        },
     )
 
-    gzr_command = [
-        "gzr",
-        content_type,
-        "import",
-        content_json,
-        space_id,
-        "--host",
-        host,
-        "--port",
-        port,
-        "--client-id",
-        client_id,
-        "--client-secret",
-        client_secret,
-        "--force"
-    ]
-
-    # config parser returns a string - easier to parse that than convert to a bool
-    if verify_ssl == "False":
-        gzr_command.append("--no-verify-ssl")
-    if debug:
-        gzr_command.append("--debug")
-
-    # if we're running on windows we need to appropriately call the command-line arg"
-    if os.name == "nt":
-        win_exec = ["cmd.exe", "/c"]
-        gzr_command = win_exec + gzr_command
-
-    subprocess.run(gzr_command)
+    run_looker_cli(
+        [content_type, "import", "--force"],
+        creds=creds,
+        positional_args=[str(content_json), str(space_id)],
+        debug=debug,
+    )
 
 
 def build_spaces(spaces, sdk):
     # seeding initial value of parent id to Shared
-    # We use a list to aid in debugging should values not drain properly"
+    # We use a list to aid in debugging should values not drain properly
     id_tracker = ["0"]
 
     for space in spaces:
-        # Gazer replaces slashes in folder names with division slashes (Unicode character 2215), so undo that.
+        # Legacy gazer exports replaced slashes in folder names with U+2215, so undo that.
         space = space.replace("\u2215", "/")
 
         logger.debug("parent_id to use", extra={"id_tracker": id_tracker})
@@ -156,24 +136,116 @@ def build_spaces(spaces, sdk):
     return id_tracker[0]
 
 
-def deploy_space(s, sdk, env, ini, recursive, target_base, debug=False):
+def _load_folder_meta(json_path: Path):
+    if not json_path.is_file() or json_path.is_symlink():
+        return None
+    try:
+        with open(str(json_path), "r", encoding="utf-8") as handle:
+            meta = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    if isinstance(meta, dict) and meta.get("id") is not None and isinstance(meta.get("name"), str):
+        return str(meta["id"]), meta["name"]
+    return None
 
+
+def _match_metadata_name(dir_path: Path, raw_basename: str, is_win: bool) -> str:
+    norm_base = raw_basename.rstrip(" .") if is_win else raw_basename
+    matched_names = set()
+
+    try:
+        entries = sorted(os.listdir(str(dir_path)))
+    except OSError:
+        return raw_basename
+
+    for fname in entries:
+        if not (fname.startswith("Folder_") and fname.endswith(".json")):
+            continue
+        parsed = _load_folder_meta(dir_path / fname)
+        if parsed is None:
+            continue
+        meta_id, meta_name = parsed
+        cli_id = looker_cli_sanitize_filename(meta_id)
+        cli_name = looker_cli_sanitize_filename(meta_name)
+        local_name = sanitize_local_segment(meta_name)
+        candidates = {f"Folder_{cli_id}_{cli_name}", cli_name, local_name}
+        if is_win:
+            candidates = {c.rstrip(" .") for c in candidates}
+        if norm_base in candidates:
+            matched_names.add(meta_name)
+
+    if len(matched_names) == 1:
+        return next(iter(matched_names))
+    return raw_basename
+
+
+def _resolve_folder_segment_name(dir_path: Path, raw_basename: str) -> str:
+    """Resolve Looker folder name from Folder_*.json metadata when basename matches safely."""
+    if not dir_path.is_dir():
+        return raw_basename
+    return _match_metadata_name(dir_path, raw_basename, os.name == "nt")
+
+
+def _extract_spaces_to_process(dir_path_str: str, target_base: str) -> List[str]:
+    """Extract Looker folder hierarchy starting at target_base with metadata-aware resolution."""
+    path_obj = Path(dir_path_str)
+    parts = list(path_obj.parts)
+    if not parts:
+        raise ValueError(f"Empty directory path for target_base '{target_base}'.")
+
+    resolved_segments: List[str] = []
+    prefix: Path = Path(parts[0])
+    start_idx = 0
+    if path_obj.anchor:
+        start_idx = 1
+
+    start_match = None
+    for idx in range(start_idx, len(parts)):
+        part = parts[idx]
+        prefix = Path(part) if idx == 0 else prefix / part
+        resolved = _resolve_folder_segment_name(prefix, part)
+        resolved_segments.append(resolved)
+        if start_match is None and (resolved == target_base or part == target_base):
+            start_match = len(resolved_segments) - 1
+
+    if start_match is None:
+        raise ValueError(f"Target base folder '{target_base}' not found in path '{dir_path_str}'.")
+    return resolved_segments[start_match:]
+
+
+def _split_target_folder(target_folder: str) -> List[str]:
+    stripped = (target_folder or "").strip()
+    if not stripped:
+        raise ValueError("target_folder must not be empty.")
+    if os.path.isabs(stripped) or ntpath.isabs(stripped) or ntpath.splitdrive(stripped)[0]:
+        raise ValueError(f"target_folder must be a relative path: {target_folder!r}")
+    segments = [seg for seg in re.split(r"[/\\]", stripped) if seg]
+    if not segments:
+        raise ValueError(f"target_folder contains no valid folder segments: {target_folder!r}")
+    return segments
+
+
+def _resolve_target_dir(temp_root: str, target_folder: str) -> Path:
+    segments = _split_target_folder(target_folder)
+    return safe_join_under(Path(temp_root), *segments)
+
+
+def deploy_space(s, sdk, env, ini, recursive, target_base, debug=False):
     logger.debug("working folder", extra={"working_folder": s})
 
     # grab the relevant files for deployment
-    space_files = [f for f in os.listdir(s) if os.path.isfile(os.path.join(s, f))]
-    space_children = [os.path.join(s, d) + os.sep for d in os.listdir(s) if os.path.isdir(os.path.join(s, d))]
+    entries = os.listdir(s)
+    space_files = [f for f in entries if os.path.isfile(os.path.join(s, f))]
+    space_children = [
+        os.path.join(s, d) + os.sep
+        for d in entries
+        if not d.startswith(STAGING_DIR_PREFIX) and os.path.isdir(os.path.join(s, d))
+    ]
     look_files = [os.path.join(s, i) for i in space_files if re.search("^Look", i)]
     dash_files = [os.path.join(s, i) for i in space_files if re.search("^Dashboard", i)]
     logger.debug("files to process", extra={"looks": look_files, "dashboards": dash_files})
 
-    # cut down directory to looker-specific paths
-    a, b, c = s.partition(target_base)
-    c = c.rpartition(os.sep)[0]
-    logger.debug("partition components", extra={"a": a, "b": b, "c": c})
-
-    # turn into a list of spaces to process
-    spaces_to_process = "".join([b, c]).split(os.sep)
+    spaces_to_process = _extract_spaces_to_process(s, target_base)
     logger.debug("folders to process", extra={"folders": spaces_to_process})
 
     # The final value of id_tracker in build_spaces must be the targeted space id
@@ -183,26 +255,30 @@ def deploy_space(s, sdk, env, ini, recursive, target_base, debug=False):
     # deploy looks
     logger.debug("running looks", extra={"looks": look_files})
     with ThreadPoolExecutor(max_workers=3) as pool:
-        pool.map(
-            import_content,
-            repeat("look"),
-            look_files,
-            repeat(space_id),
-            repeat(env),
-            repeat(ini),
-            repeat(debug)
+        list(
+            pool.map(
+                import_content,
+                repeat("look"),
+                look_files,
+                repeat(space_id),
+                repeat(env),
+                repeat(ini),
+                repeat(debug),
+            )
         )
     # deploy dashboards
     logger.debug("running dashboards", extra={"dashboards": dash_files})
     with ThreadPoolExecutor(max_workers=3) as pool:
-        pool.map(
-            import_content,
-            repeat("dashboard"),
-            dash_files,
-            repeat(space_id),
-            repeat(env),
-            repeat(ini),
-            repeat(debug)
+        list(
+            pool.map(
+                import_content,
+                repeat("dashboard"),
+                dash_files,
+                repeat(space_id),
+                repeat(env),
+                repeat(ini),
+                repeat(debug),
+            )
         )
 
     # go for recursion
@@ -215,99 +291,71 @@ def deploy_space(s, sdk, env, ini, recursive, target_base, debug=False):
 
 
 def deploy_content(content_type, content, sdk, env, ini, target_base, debug=False):
-    # extract directory path
-    dirs = content.rpartition(os.sep)[0] + os.sep
-
-    # cut down directory to looker-specific paths
-    a, b, c = dirs.partition(target_base)
-    c = c.rpartition(os.sep)[0]  # strip trailing slash
-
-    # turn into a list of spaces to process
-    spaces_to_process = "".join([b, c]).split(os.sep)
-
-    # The final value of id_tracker in build_spaces must be the targeted space id
+    parent_dir = str(Path(content).parent)
+    spaces_to_process = _extract_spaces_to_process(parent_dir, target_base)
     space_id = build_spaces(spaces_to_process, sdk)
-
     import_content(content_type, content, space_id, env, ini, debug)
 
 
-def send_content(
-    sdk, env, ini, target_folder=None, spaces=None, dashboards=None, looks=None, recursive=False, debug=False, target_base=None
-):
+def _deploy_single_content_list(content_type, items, sdk, env, ini, target_folder, target_base, debug):
+    for item in items:
+        logger.debug(f"working {content_type}", extra={content_type: item})
+        if target_folder:
+            logger.info("target folder override found", extra={"target_folder": target_folder})
+            with tempfile.TemporaryDirectory() as d:
+                target_dir = _resolve_target_dir(d, target_folder)
+                target_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copy(item, str(target_dir))
+                new_path = str(target_dir / Path(item).name)
+                deploy_content(content_type, new_path, sdk, env, ini, target_base, debug)
+        else:
+            deploy_content(content_type, item, sdk, env, ini, target_base, debug)
 
+
+def send_content(
+    sdk,
+    env,
+    ini,
+    target_folder=None,
+    spaces=None,
+    dashboards=None,
+    looks=None,
+    recursive=False,
+    debug=False,
+    target_base=None,
+):
     if spaces:
         logger.debug("Deploying folders", extra={"folders": spaces})
-        # Loop through spaces
         for s in spaces:
             logger.debug("working folder", extra={"working_folder": s})
-            # Check for a target space override
             if target_folder:
                 logger.info("target folder override found", extra={"target_folder": target_folder})
-                # In order for recursion to continue to work properly, the actual directory needs to be updated
-                # Create a temporary directory to contain updated space. Context block will auto-clean when done
                 with tempfile.TemporaryDirectory() as d:
-                    updated_space = os.path.join(d, target_folder)
-                    # copy the source space directory tree to target space override
-                    shutil.copytree(s, updated_space)
-                    # kick off the job from the new space
-                    deploy_space(updated_space, sdk, env, ini, recursive, target_base, debug)
-            # If no target space override, kick off job normally
+                    updated_space = _resolve_target_dir(d, target_folder)
+                    shutil.copytree(s, str(updated_space))
+                    deploy_space(str(updated_space), sdk, env, ini, recursive, target_base, debug)
             else:
                 deploy_space(s, sdk, env, ini, recursive, target_base, debug)
     if dashboards:
         logger.debug("Deploying dashboards", extra={"dashboards": dashboards})
-        for dash in dashboards:
-            logger.debug("working dashboard", extra={"dashboard": dash})
-            # Check for target space override
-            if target_folder:
-                logger.info("target folder override found", extra={"target_folder": target_folder})
-                # In order for recursion to continue to work properly, the actual directory needs to be updated
-                # Create a temporary directory to contain updated space. Context block will auto-clean when done
-                with tempfile.TemporaryDirectory() as d:
-                    # copy the dashboard file to target space override
-                    target_dir = os.path.join(d, target_folder)
-                    os.makedirs(target_dir)
-                    shutil.copy(dash, target_dir)
-                    new_dash_path = [os.path.join(target_dir, f) for f in os.listdir(target_dir)][0]
-                    # kick off the job from the new space
-                    deploy_content("dashboard", new_dash_path, sdk, env, ini, target_base, debug)
-            else:
-                deploy_content("dashboard", dash, sdk, env, ini, target_base, debug)
+        _deploy_single_content_list("dashboard", dashboards, sdk, env, ini, target_folder, target_base, debug)
     if looks:
         logger.debug("Deploying looks", extra={"looks": looks})
-        for look in looks:
-            logger.debug("working look", extra={"look": look})
-            # Check for target space override
-            if target_folder:
-                logger.info("target folder override found", extra={"target_folder": target_folder})
-                # In order for recursion to continue to work properly, the actual directory needs to be updated
-                # Create a temporary directory to contain updated space. Context block will auto-clean when done
-                with tempfile.TemporaryDirectory() as d:
-                    # copy the look file to target space override
-                    target_dir = os.path.join(d, target_folder)
-                    os.makedirs(target_dir)
-                    shutil.copy(look, target_dir)
-                    new_look_path = [os.path.join(target_dir, f) for f in os.listdir(target_dir)][0]
-                    # kick off the job from the new space
-                    deploy_content("look", new_look_path, sdk, env, ini, target_base, debug)
-            else:
-                deploy_content("look", look, sdk, env, ini, target_base, debug)
+        _deploy_single_content_list("look", looks, sdk, env, ini, target_folder, target_base, debug)
 
 
 def main(args):
-
     if args.debug:
         logger.setLevel(logging.DEBUG)
 
     logger.debug("ini file", extra={"ini": args.ini})
 
     if args.target_folder:
-        # Make sure trailing sep is in place
-        if not args.target_folder.endswith(os.sep):
-            args.target_folder += os.sep
-        args.target_base = args.target_folder.split('/')[0]
+        segments = _split_target_folder(args.target_folder)
+        args.target_base = segments[0]
+        args.target_folder = os.sep.join(segments) + os.sep
     else:
-        args.target_base = 'Shared'
+        args.target_base = "Shared"
 
     sdk = get_client(args.ini, args.env)
     send_content(
@@ -320,5 +368,5 @@ def main(args):
         args.looks,
         args.recursive,
         args.debug,
-        args.target_base
+        args.target_base,
     )
