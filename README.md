@@ -15,17 +15,18 @@ As of 2023, Looker Deployer is supported, but not warrantied by Google.  Issues 
 
 In order for these commands to correctly work a few assumptions/requirements are needed for your environment:
 
-> - **Python** Looker Deployer requires Python 3.6-3.9
-> - **Gazer** The content deployment command makes use of [gzr](https://github.com/looker-open-source/gzr) to automate content deployment, so you will need to have that
->   installed and configured properly. Gazer requires an up-to-date version of ruby.
+> - **Python** Looker Deployer requires Python 3.6-3.10
+> - **Looker CLI** The content deployment command makes use of [looker-cli](https://github.com/looker-open-source/looker-cli) (`>= 1.4.0`) to automate content export and import. Install the prebuilt native binary (`looker-cli` on Linux/macOS or `looker-cli.exe` on Windows) from [GitHub Releases](https://github.com/looker-open-source/looker-cli/releases) and place it on your `PATH` (or set `LOOKER_CLI_PATH` to the native executable path). Batch wrappers (`.bat`/`.cmd`) are not supported on Windows.
 
 
 ### Authentication and Configuration
 
 Looker Deployer makes use of the [Looker SDK](https://github.com/looker-open-source/sdk-codegen/tree/master/python) to
-communicate with your Looker instances. A `looker.ini` file is required to provide authentication. By default the tool
-looks for this file in your working directory but if it is named differently or in a different location you can make use
-of the `--ini` argument to specify its location. Here's an example ini file:
+communicate with your Looker instances, and passes resolved credentials to `looker-cli` via environment variables for
+content export and import. A `looker.ini` file (or `LOOKERSDK_*` environment variables, which override `looker.ini`
+settings) provides authentication. By default the tool looks for `looker.ini` in your working directory; in CI/CD or
+shared environments, pass an explicit path via `--ini /abs/path/to/looker.ini` or configure `LOOKERSDK_*` environment
+variables. Here's an example ini file:
 
 ```
 [dev]
@@ -54,13 +55,15 @@ container.
 To do this, create a directory with an `looker.ini` file and a `Dockerfile` with the following content: 
 
 ```
-FROM python:3.9-slim
+FROM python:3.10-slim
 
-RUN apt update
-RUN apt -y install ruby ruby-dev
-RUN gem install gazer
+ARG LOOKER_CLI_VERSION=1.4.0
 
-RUN apt -y install git 
+RUN apt-get update && apt-get install -y --no-install-recommends curl git tar ca-certificates \
+    && curl -fsSL "https://github.com/looker-open-source/looker-cli/releases/download/v${LOOKER_CLI_VERSION}/looker-cli_${LOOKER_CLI_VERSION}_linux_amd64.tar.gz" \
+       | tar -xz -C /usr/local/bin looker-cli \
+    && rm -rf /var/lib/apt/lists/*
+
 RUN git clone https://github.com/looker-open-source/looker_deployer.git
 
 WORKDIR /looker_deployer
@@ -131,7 +134,7 @@ argument. For example:
 
 ## Content Deployment
 
-This command makes use of `gazer` to either pull content from your dev Looker instance to a directory structure on your
+This command makes use of `looker-cli` (`>= 1.4.0`) to either pull content from your dev Looker instance to a directory structure on your
 local machine or deploy content from said directory structure to a specified Looker instance. The command can work for
 specific sets of Looks or Dashboards or can work on entire folders - and will correctly create any folder it doesn't find
 in the target instance.
