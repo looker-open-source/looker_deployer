@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.4.0](https://github.com/looker-open-source/looker_deployer/compare/looker-deployer-v0.3.12...looker-deployer-v0.4.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* Content export and import (`ldeploy content export` / `ldeploy content import`) now require the native `looker-cli` binary (>= 1.4.0) on PATH instead of Ruby `gzr`.
+
+### Bug Fixes
+
+* fix Pipenv.lock ([#176](https://github.com/looker-open-source/looker_deployer/issues/176)) ([b4e9f67](https://github.com/looker-open-source/looker_deployer/commit/b4e9f67f19d2759b7eaaea39db12b8848e097da1))
+* replace gzr with looker-cli for content export and import ([#182](https://github.com/looker-open-source/looker_deployer/issues/182)) ([b11e883](https://github.com/looker-open-source/looker_deployer/commit/b11e88300e7c1374c46b2032fee85c92061c12ab))
+
 ## [0.3.12](https://github.com/looker-open-source/looker_deployer/compare/looker-deployer-v0.3.11...looker-deployer-v0.3.12) (2024-12-04)
 
 
